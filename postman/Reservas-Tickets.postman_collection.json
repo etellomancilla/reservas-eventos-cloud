@@ -1,8 +1,8 @@
 {
   "info": {
-    "name": "Reservas y Tickets · Evaluación Cloud",
+    "name": "Reservas y Tickets · Azure AD + API Gateway",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Ejecutar en orden. Cada ejecución crea un evento y usuarios nuevos. Pausar tras generar/modificar/borrar para mostrar S3. El PDF conserva el estado de reserva al momento de emitirlo."
+    "description": "Ejecutar en orden. Las solicitudes S1–S4 demuestran la seguridad: sin token, token falso, obtención del JWT en Azure AD y acceso directo a EC2 sin token. Desde la 03 en adelante todas heredan Authorization: Bearer {{accessToken}} de la colección. Con el entorno AWS, reservasUrl y ticketsUrl apuntan a la URL del API Gateway; ec2ReservasUrl y ec2TicketsUrl apuntan directo a la IP elástica."
   },
   "item": [
     {
@@ -10,8 +10,11 @@
       "request": {
         "method": "GET",
         "header": [],
-        "url": "{{reservasUrl}}/actuator/health",
-        "description": ""
+        "url": "{{ec2ReservasUrl}}/actuator/health",
+        "description": "Endpoint público solo para comprobar el arranque (lo usa deploy.sh). No pasa por el API Gateway.",
+        "auth": {
+          "type": "noauth"
+        }
       },
       "event": [
         {
@@ -31,8 +34,11 @@
       "request": {
         "method": "GET",
         "header": [],
-        "url": "{{ticketsUrl}}/actuator/health",
-        "description": ""
+        "url": "{{ec2TicketsUrl}}/actuator/health",
+        "description": "Endpoint público solo para comprobar el arranque (lo usa deploy.sh). No pasa por el API Gateway.",
+        "auth": {
+          "type": "noauth"
+        }
       },
       "event": [
         {
@@ -41,6 +47,164 @@
             "type": "text/javascript",
             "exec": [
               "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "S1 · Sin token vía API Gateway → 401",
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "GET",
+        "header": [],
+        "url": "{{ticketsUrl}}/api/tickets",
+        "description": "Sin header Authorization. Por API Gateway responde el JWT Authorizer: {\"message\":\"Unauthorized\"}. En Local responde Spring Security."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 401 sin token\", () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "S2 · Token falso → 401",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJmYWxzbyJ9.firma-invalida",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": "{{reservasUrl}}/api/eventos/00000000-0000-0000-0000-000000000000",
+        "description": "JWT con firma inválida: el Authorizer (o Spring) lo rechaza."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 401 token inválido\", () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "S3 · Obtener token JWT en Azure AD",
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/x-www-form-urlencoded"
+          }
+        ],
+        "url": "https://login.microsoftonline.com/{{tenantId}}/oauth2/v2.0/token",
+        "description": "Flujo OAuth 2.0 client credentials contra Microsoft Entra ID (Azure AD). Guarda el token en la variable de colección accessToken. Copia el token en https://jwt.ms para mostrar iss, aud, tid y exp.",
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "grant_type",
+              "value": "client_credentials",
+              "type": "text"
+            },
+            {
+              "key": "client_id",
+              "value": "{{clientId}}",
+              "type": "text"
+            },
+            {
+              "key": "client_secret",
+              "value": "{{clientSecret}}",
+              "type": "text"
+            },
+            {
+              "key": "scope",
+              "value": "{{appIdUri}}/.default",
+              "type": "text"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.collectionVariables.set(\"accessToken\", body.access_token);",
+              "const part = body.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');",
+              "const claims = JSON.parse(atob(part + '='.repeat((4 - part.length % 4) % 4)));",
+              "console.log('Claims del JWT', claims);",
+              "pm.test(\"Token emitido para esta API (aud)\", () => pm.expect([pm.environment.get('clientId'), pm.environment.get('appIdUri')]).to.include(claims.aud));",
+              "pm.test(\"Emisor del tenant (iss)\", () => pm.expect(claims.iss).to.include(pm.environment.get('tenantId')));",
+              "pm.test(\"Expira en el futuro (exp)\", () => pm.expect(claims.exp * 1000).to.be.above(Date.now()));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "S4 · Directo a EC2 sin token (sin pasar por el Gateway) → 401",
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "GET",
+        "header": [],
+        "url": "{{ec2TicketsUrl}}/api/tickets",
+        "description": "Aunque alguien salte el API Gateway, Spring Security exige el JWT de Azure AD."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 401 de Spring Security\", () => pm.response.to.have.status(401));",
+              "pm.test(\"Mensaje de Spring\", () => pm.expect(pm.response.json().message).to.include('Azure AD'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "S5 · Directo a EC2 con token → 200",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{ec2TicketsUrl}}/api/tickets?size=1",
+        "description": "El backend valida el mismo JWT por su cuenta (firma, emisor, tenant y audiencia)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200 con token válido\", () => pm.response.to.have.status(200));"
             ]
           }
         }
@@ -728,6 +892,10 @@
   ],
   "variable": [
     {
+      "key": "accessToken",
+      "value": ""
+    },
+    {
       "key": "eventoId",
       "value": ""
     },
@@ -775,5 +943,15 @@
       "key": "hasta",
       "value": ""
     }
-  ]
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  }
 }

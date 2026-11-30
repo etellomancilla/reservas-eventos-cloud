@@ -11,11 +11,13 @@ from datetime import datetime, timedelta, timezone
 
 RESERVAS = os.getenv("RESERVAS_URL", "http://localhost:8081")
 TICKETS = os.getenv("TICKETS_URL", "http://localhost:8080")
+# JWT de Azure AD (por ejemplo, copiado desde la solicitud S3 de Postman).
+TOKEN = os.environ["ACCESS_TOKEN"]
 
 def request(base, method, path, body=None, expected=200, binary=False):
     req = urllib.request.Request(base + path, method=method,
         data=json.dumps(body).encode() if body is not None else None,
-        headers={"Content-Type": "application/json"})
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + TOKEN})
     try:
         response = urllib.request.urlopen(req, timeout=45)
     except urllib.error.HTTPError as error:

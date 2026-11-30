@@ -6,6 +6,11 @@ image_tag=${2:?Falta SHA del commit}
 [[ "$docker_user" =~ ^[a-z0-9][a-z0-9_-]*$ ]]
 [[ "$image_tag" =~ ^[0-9a-f]{40}$ ]]
 test -f /opt/reservas/app.env
+# Spring Security valida los JWT de Azure AD con estos GUID (ver README, sección Seguridad).
+for key in AZURE_TENANT_ID AZURE_CLIENT_ID; do
+  grep -Eq "^$key=[0-9a-fA-F-]{36}$" /opt/reservas/app.env || {
+    echo "Falta $key en /opt/reservas/app.env"; exit 1; }
+done
 
 # No basta con que exista la carpeta: debe estar sobre NFS/EFS.
 mountpoint -q /mnt/efs

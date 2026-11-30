@@ -1,6 +1,8 @@
 package cl.duoc.reservas;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -13,10 +15,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
 
 @SpringBootTest(
     properties = {
       "spring.datasource.url=jdbc:h2:mem:reservastest;DB_CLOSE_DELAY=-1",
+      "azure.tenant-id=11111111-1111-1111-1111-111111111111",
+      "azure.client-id=22222222-2222-2222-2222-222222222222",
       "spring.datasource.username=sa",
       "spring.datasource.password=",
       "spring.jpa.hibernate.ddl-auto=create-drop"
@@ -26,7 +32,18 @@ class ReservasIntegrationTest {
   @Autowired ReservasService service;
   @Autowired ReservaRepository reservas;
   @Autowired EventoRepository eventos;
-  @Autowired MockMvc mvc;
+  @Autowired WebApplicationContext context;
+  // Las pruebas funcionales envían un JWT simulado; SecurityIntegrationTest cubre el 401.
+  MockMvc mvc;
+
+  @BeforeEach
+  void authenticatedMvc() {
+    mvc =
+        MockMvcBuilders.webAppContextSetup(context)
+            .apply(springSecurity())
+            .defaultRequest(get("/").with(jwt()))
+            .build();
+  }
 
   @BeforeEach
   void clean() {
