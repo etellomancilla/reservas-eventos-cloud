@@ -12,6 +12,12 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestControllerAdvice
 public class Errors {
+  private final TicketPublisher colas;
+
+  public Errors(TicketPublisher colas) {
+    this.colas = colas;
+  }
+
   @ExceptionHandler(ResponseStatusException.class)
   ResponseEntity<?> status(ResponseStatusException e) {
     return response(
@@ -20,11 +26,20 @@ public class Errors {
 
   @ExceptionHandler(MethodArgumentNotValidException.class)
   ResponseEntity<?> validation(MethodArgumentNotValidException e) {
-    return response(
-        400,
+    String message =
         e.getBindingResult().getFieldErrors().stream()
             .map(f -> f.getField() + ": " + f.getDefaultMessage())
-            .collect(java.util.stream.Collectors.joining("; ")));
+            .collect(java.util.stream.Collectors.joining("; "));
+    // Un ticket con datos inválidos también es un ticket fallido: va a la cola 2.
+    if (e.getBindingResult().getTarget() instanceof Api.NuevoTicket n)
+      colas.fallo(
+          "GENERAR",
+          TicketsService.borrador(null, n.reservaId(), n.titular(), n.asiento()),
+          "400 " + message);
+    else if (e.getBindingResult().getTarget() instanceof Api.EditarTicket m)
+      colas.fallo(
+          "MODIFICAR", TicketsService.borrador(null, null, m.titular(), m.asiento()), "400 " + message);
+    return response(400, message);
   }
 
   @ExceptionHandler({

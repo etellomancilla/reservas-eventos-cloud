@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        service: [ms-reservas, ms-tickets]
+        service: [ms-reservas, ms-tickets, ms-mensajeria]
     steps:
       - uses: actions/checkout@v7
       - uses: docker/login-action@v4

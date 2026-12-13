@@ -12,6 +12,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.web.servlet.MockMvc;
@@ -41,7 +42,7 @@ class ReservasIntegrationTest {
     mvc =
         MockMvcBuilders.webAppContextSetup(context)
             .apply(springSecurity())
-            .defaultRequest(get("/").with(jwt()))
+            .defaultRequest(get("/").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Gestion"))))
             .build();
   }
 

@@ -1,8 +1,8 @@
 {
   "info": {
-    "name": "Reservas y Tickets · Azure AD + API Gateway",
+    "name": "Reservas y Tickets · RabbitMQ + Azure AD (roles) + API Gateway",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Ejecutar en orden. Las solicitudes S1–S4 demuestran la seguridad: sin token, token falso, obtención del JWT en Azure AD y acceso directo a EC2 sin token. Desde la 03 en adelante todas heredan Authorization: Bearer {{accessToken}} de la colección. Con el entorno AWS, reservasUrl y ticketsUrl apuntan a la URL del API Gateway; ec2ReservasUrl y ec2TicketsUrl apuntan directo a la IP elástica."
+    "description": "Ejecutar en orden. S1–S5: seguridad (sin token, token falso, token del rol Gestión, acceso directo a EC2). S6: token del rol Descarga. Todas las solicitudes heredan Bearer {{accessToken}} (rol Tickets.Gestion); las de descarga usan {{accessTokenDescarga}} (rol Tickets.Descarga). R1–R3: un rol no puede usar los endpoints del otro (403). Q1–Q5: colas RabbitMQ (cola 1 → Oracle Cloud, cola 2 errores). Con el entorno AWS, reservasUrl, ticketsUrl y mensajeriaUrl apuntan a la Invoke URL del API Gateway."
   },
   "item": [
     {
@@ -35,6 +35,29 @@
         "method": "GET",
         "header": [],
         "url": "{{ec2TicketsUrl}}/actuator/health",
+        "description": "Endpoint público solo para comprobar el arranque (lo usa deploy.sh). No pasa por el API Gateway.",
+        "auth": {
+          "type": "noauth"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02b · Salud Mensajería",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{ec2MensajeriaUrl}}/actuator/health",
         "description": "Endpoint público solo para comprobar el arranque (lo usa deploy.sh). No pasa por el API Gateway.",
         "auth": {
           "type": "noauth"
@@ -106,7 +129,7 @@
       ]
     },
     {
-      "name": "S3 · Obtener token JWT en Azure AD",
+      "name": "S3 · Token rol Gestión (Azure AD)",
       "request": {
         "auth": {
           "type": "noauth"
@@ -119,7 +142,7 @@
           }
         ],
         "url": "https://login.microsoftonline.com/{{tenantId}}/oauth2/v2.0/token",
-        "description": "Flujo OAuth 2.0 client credentials contra Microsoft Entra ID (Azure AD). Guarda el token en la variable de colección accessToken. Copia el token en https://jwt.ms para mostrar iss, aud, tid y exp.",
+        "description": "Flujo OAuth 2.0 client credentials con la app que tiene el App Role Tickets.Gestion. Guarda el token en accessToken (lo heredan todas las solicitudes). Revisa en la consola de Postman el claim roles.",
         "body": {
           "mode": "urlencoded",
           "urlencoded": [
@@ -160,7 +183,8 @@
               "console.log('Claims del JWT', claims);",
               "pm.test(\"Token emitido para esta API (aud)\", () => pm.expect([pm.environment.get('clientId'), pm.environment.get('appIdUri')]).to.include(claims.aud));",
               "pm.test(\"Emisor del tenant (iss)\", () => pm.expect(claims.iss).to.include(pm.environment.get('tenantId')));",
-              "pm.test(\"Expira en el futuro (exp)\", () => pm.expect(claims.exp * 1000).to.be.above(Date.now()));"
+              "pm.test(\"Expira en el futuro (exp)\", () => pm.expect(claims.exp * 1000).to.be.above(Date.now()));",
+              "pm.test(\"Rol Tickets.Gestion (roles)\", () => pm.expect(claims.roles || []).to.include(\"Tickets.Gestion\"));"
             ]
           }
         }
@@ -205,6 +229,69 @@
             "type": "text/javascript",
             "exec": [
               "pm.test(\"HTTP 200 con token válido\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "S6 · Token rol Descarga (Azure AD)",
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/x-www-form-urlencoded"
+          }
+        ],
+        "url": "https://login.microsoftonline.com/{{tenantId}}/oauth2/v2.0/token",
+        "description": "Mismo flujo con la segunda app (cliente de descargas), que solo tiene el App Role Tickets.Descarga. Guarda accessTokenDescarga.",
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "grant_type",
+              "value": "client_credentials",
+              "type": "text"
+            },
+            {
+              "key": "client_id",
+              "value": "{{clientIdDescarga}}",
+              "type": "text"
+            },
+            {
+              "key": "client_secret",
+              "value": "{{clientSecretDescarga}}",
+              "type": "text"
+            },
+            {
+              "key": "scope",
+              "value": "{{appIdUri}}/.default",
+              "type": "text"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.collectionVariables.set(\"accessTokenDescarga\", body.access_token);",
+              "const part = body.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');",
+              "const claims = JSON.parse(atob(part + '='.repeat((4 - part.length % 4) % 4)));",
+              "console.log('Claims del JWT (Descarga)', claims);",
+              "pm.test(\"Token emitido para esta API (aud)\", () => pm.expect([pm.environment.get('clientId'), pm.environment.get('appIdUri')]).to.include(claims.aud));",
+              "pm.test(\"Emisor del tenant (iss)\", () => pm.expect(claims.iss).to.include(pm.environment.get('tenantId')));",
+              "pm.test(\"Expira en el futuro (exp)\", () => pm.expect(claims.exp * 1000).to.be.above(Date.now()));",
+              "pm.test(\"Rol Tickets.Descarga (roles)\", () => pm.expect(claims.roles || []).to.include(\"Tickets.Descarga\"));",
+              "pm.test(\"Sin rol de gestión\", () => pm.expect(claims.roles || []).to.not.include(\"Tickets.Gestion\"));"
             ]
           }
         }
@@ -504,7 +591,17 @@
         "method": "GET",
         "header": [],
         "url": "{{ticketsUrl}}/api/tickets/{{ticket1}}/archivo",
-        "description": "Guarda la respuesta como archivo, abre el PDF y compara SHA-256 con shasum -a 256."
+        "description": "Guarda la respuesta como archivo, abre el PDF y compara SHA-256 con shasum -a 256. Usa el token del rol Tickets.Descarga.",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{accessTokenDescarga}}",
+              "type": "string"
+            }
+          ]
+        }
       },
       "event": [
         {
@@ -526,7 +623,17 @@
         "method": "GET",
         "header": [],
         "url": "{{ticketsUrl}}/api/tickets/descarga?eventoId={{eventoId}}",
-        "description": ""
+        "description": "Usa el token del rol Tickets.Descarga.",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{accessTokenDescarga}}",
+              "type": "string"
+            }
+          ]
+        }
       },
       "event": [
         {
@@ -547,7 +654,17 @@
         "method": "GET",
         "header": [],
         "url": "{{ticketsUrl}}/api/tickets/descarga?usuarioId={{usuarioX}}",
-        "description": ""
+        "description": "Usa el token del rol Tickets.Descarga.",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{accessTokenDescarga}}",
+              "type": "string"
+            }
+          ]
+        }
       },
       "event": [
         {
@@ -556,6 +673,111 @@
             "type": "text/javascript",
             "exec": [
               "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "R1 · Rol Descarga no puede generar tickets → 403",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{ticketsUrl}}/api/tickets",
+        "description": "El token de Tickets.Descarga pasa el API Gateway (token válido), pero Spring Security rechaza el endpoint por rol.",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{accessTokenDescarga}}",
+              "type": "string"
+            }
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"reservaId\": \"{{reserva1}}\",\n  \"titular\": \"Sin permiso\",\n  \"asiento\": \"Z-1\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));",
+              "pm.test(\"Mensaje de rol\", () => pm.expect(pm.response.json().message).to.include(\"Rol insuficiente\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "R2 · Rol Descarga no puede ver estadísticas → 403",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{reservasUrl}}/api/eventos/{{eventoId}}/estadisticas",
+        "description": "Solo el rol Tickets.Gestion usa el resto de los endpoints.",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{accessTokenDescarga}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "R3 · Rol Gestión no puede descargar → 403",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{ticketsUrl}}/api/tickets/{{ticket1}}/archivo",
+        "description": "La descarga de tickets es exclusiva del rol Tickets.Descarga.",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{accessToken}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));"
             ]
           }
         }
@@ -604,7 +826,17 @@
         "method": "GET",
         "header": [],
         "url": "{{ticketsUrl}}/api/tickets/{{ticket1}}/archivo",
-        "description": ""
+        "description": "Usa el token del rol Tickets.Descarga.",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{accessTokenDescarga}}",
+              "type": "string"
+            }
+          ]
+        }
       },
       "event": [
         {
@@ -777,7 +1009,17 @@
         "method": "GET",
         "header": [],
         "url": "{{ticketsUrl}}/api/tickets/{{ticket1}}/archivo",
-        "description": ""
+        "description": "Usa el token del rol Tickets.Descarga.",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{accessTokenDescarga}}",
+              "type": "string"
+            }
+          ]
+        }
       },
       "event": [
         {
@@ -888,11 +1130,137 @@
           }
         }
       ]
+    },
+    {
+      "name": "Q1 · Estado de las colas (cola 1 y cola 2)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{mensajeriaUrl}}/api/mensajes/colas",
+        "description": "Cantidad de mensajes en tickets.cola1 (tickets OK) y tickets.cola2.errores. Compárala con la consola de RabbitMQ (puerto 15672)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const b = pm.response.json();",
+              "pm.test(\"Cola 1 con mensajes por consumir\", () => pm.expect(b.mensajesCola1).to.be.above(0));",
+              "pm.test(\"Cola 2 con los errores de 19 y 20\", () => pm.expect(b.mensajesCola2).to.be.above(0));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Q2 · Ver mensajes con error (cola 2)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{mensajeriaUrl}}/api/mensajes/errores?max=20",
+        "description": "Muestra los tickets fallidos (por ejemplo el duplicado de la 19 y el inválido de la 20) sin quitarlos de la cola 2."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const b = pm.response.json();",
+              "pm.test(\"Hay tickets fallidos\", () => pm.expect(b.mensajes.length).to.be.above(0));",
+              "pm.test(\"Tickets con resultado ERROR y su motivo\", () => { const err = b.mensajes.filter(m => m.mensaje.resultado === \"ERROR\"); pm.expect(err.length).to.be.above(0); pm.expect(err[0].mensaje.error).to.be.a(\"string\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Q3 · Consumir cola 1 y guardar en Oracle Cloud",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{mensajeriaUrl}}/api/mensajes/procesar?max=200",
+        "description": "Endpoint consumidor: lee la cola 1 y guarda cada ticket en la tabla TICKETS_COLA de Oracle Autonomous Database. Si un mensaje no se puede guardar, RabbitMQ lo mueve a la cola 2 (dead-letter)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const b = pm.response.json();",
+              "pm.test(\"Se guardaron tickets en Oracle\", () => pm.expect(b.guardados).to.be.above(0));",
+              "pm.test(\"Cuentas cuadran\", () => pm.expect(b.guardados + b.duplicados + b.enviadosACola2).to.eql(b.leidos));",
+              "pm.test(\"Cola 1 vacía\", () => pm.expect(b.pendientesCola1).to.eql(0));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Q4 · Tickets guardados en Oracle (ticket 1)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{mensajeriaUrl}}/api/mensajes?ticketId={{ticket1}}",
+        "description": "Lee la tabla TICKETS_COLA en Oracle Cloud: el ticket 1 tiene un registro por operación (generar, subir, modificar, eliminar)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const ops = pm.response.json().map(r => r.operacion);",
+              "pm.test(\"Operaciones del ticket 1 en Oracle\", () => pm.expect(ops).to.include.members([\"GENERAR\", \"MODIFICAR\", \"ELIMINAR\"]));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Q5 · Rol Descarga no puede consumir la cola → 403",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{mensajeriaUrl}}/api/mensajes/procesar",
+        "description": "El consumidor también está protegido por Spring Security con el rol Tickets.Gestion.",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{accessTokenDescarga}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));"
+            ]
+          }
+        }
+      ]
     }
   ],
   "variable": [
     {
       "key": "accessToken",
+      "value": ""
+    },
+    {
+      "key": "accessTokenDescarga",
       "value": ""
     },
     {

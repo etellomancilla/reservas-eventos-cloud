@@ -37,6 +37,7 @@ class SecurityIntegrationTest {
   @Autowired MockMvc mvc;
   @MockitoBean ObjectStore store;
   @MockitoBean ReservasClient reservas;
+  @MockitoBean org.springframework.amqp.rabbit.core.RabbitTemplate rabbit;
 
   @Test
   void healthIsPublicForDeploymentChecks() throws Exception {
@@ -58,8 +59,33 @@ class SecurityIntegrationTest {
   }
 
   @Test
-  void acceptsAuthenticatedRequests() throws Exception {
-    mvc.perform(get("/api/tickets").with(jwt())).andExpect(status().is(org.hamcrest.Matchers.not(401)));
+  void gestionRoleUsesEverythingExceptDownloads() throws Exception {
+    mvc.perform(get("/api/tickets").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Gestion")))).andExpect(status().isOk());
+    mvc.perform(get("/api/tickets/" + UUID.randomUUID() + "/archivo").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Gestion"))))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.status").value(403));
+    mvc.perform(get("/api/tickets/descarga?usuarioId=x").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Gestion"))))
+        .andExpect(status().isForbidden());
+  }
+
+  @Test
+  void descargaRoleOnlyDownloads() throws Exception {
+    mvc.perform(get("/api/tickets/" + UUID.randomUUID() + "/archivo").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Descarga"))))
+        .andExpect(status().isNotFound()); // pasó la seguridad; el ticket no existe
+    mvc.perform(get("/api/tickets/descarga?usuarioId=nadie").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Descarga"))))
+        .andExpect(status().isNotFound());
+    mvc.perform(get("/api/tickets").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Descarga")))).andExpect(status().isForbidden());
+    mvc.perform(
+            post("/api/tickets")
+                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Descarga")))
+                .contentType("application/json")
+                .content("{}"))
+        .andExpect(status().isForbidden());
+  }
+
+  @Test
+  void tokenWithoutRolesIsForbidden() throws Exception {
+    mvc.perform(get("/api/tickets").with(jwt())).andExpect(status().isForbidden());
   }
 
   @Test

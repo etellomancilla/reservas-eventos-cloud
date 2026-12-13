@@ -51,8 +51,18 @@ class SecurityIntegrationTest {
   }
 
   @Test
-  void acceptsAuthenticatedRequests() throws Exception {
-    mvc.perform(get("/api/eventos/00000000-0000-0000-0000-000000000000").with(jwt())).andExpect(status().is(org.hamcrest.Matchers.not(401)));
+  void acceptsGestionRole() throws Exception {
+    mvc.perform(get("/api/eventos/00000000-0000-0000-0000-000000000000").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Gestion"))))
+        .andExpect(status().isNotFound());
+  }
+
+  @Test
+  void rejectsTokensWithoutGestionRole() throws Exception {
+    mvc.perform(get("/api/eventos/00000000-0000-0000-0000-000000000000").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Descarga"))))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.status").value(403));
+    mvc.perform(get("/api/eventos/00000000-0000-0000-0000-000000000000").with(jwt()))
+        .andExpect(status().isForbidden());
   }
 
   @Test

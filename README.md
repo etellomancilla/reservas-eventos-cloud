@@ -1,6 +1,8 @@
 # Sistema de Reservas de Eventos y Tickets
 
-Backend Spring Boot con generación de PDF, almacenamiento temporal en **EFS**, subida automática a **S3** y despliegue en **EC2 con GitHub Actions**. Todos los endpoints se publican en **AWS API Gateway** y exigen un **JWT de Azure AD (Microsoft Entra ID)**, validado tanto por el Gateway como por **Spring Security**.
+Backend Spring Boot con generación de PDF, almacenamiento temporal en **EFS**, subida automática a **S3** y despliegue en **EC2 con GitHub Actions**. Todos los endpoints se publican en **AWS API Gateway** y exigen un **JWT de Azure AD (Microsoft Entra ID)**, validado tanto por el Gateway como por **Spring Security**, con dos **App Roles** (descarga y gestión).
+
+Cada operación de ticket se publica de forma asíncrona en **RabbitMQ** (contenedor Docker): la **cola 1** recibe los tickets correctos y la **cola 2** los que fallaron. Un endpoint consumidor lee la cola 1 y guarda los tickets en **Oracle Autonomous Database (Oracle Cloud)**.
 
 Este repositorio contiene los microservicios, las pruebas y la configuración de despliegue. La guía de preparación y las evidencias de la evaluación se entregan por separado.
 
@@ -20,8 +22,11 @@ Este repositorio contiene los microservicios, las pruebas y la configuración de
 - [x] Spring Security como resource server OAuth 2.0: JWT de Azure AD obligatorio en todos los endpoints.
 - [x] API Gateway (HTTP API) con JWT Authorizer de Azure AD delante de ambos servicios.
 - [x] Reenvío del token de ms-tickets a ms-reservas.
+- [x] App Roles de Azure AD: `Tickets.Descarga` (solo descargas) y `Tickets.Gestion` (resto de endpoints).
+- [x] RabbitMQ en Docker: productor Java (`TicketPublisher`) que publica en la cola 1 o, si el ticket falla, en la cola 2.
+- [x] Consumidor Java (ms-mensajeria) que lee la cola 1 bajo demanda y guarda en Oracle Cloud (tabla `TICKETS_COLA`); lo que no puede guardar va a la cola 2 por dead-letter.
 
-Los servicios implementados son **ms-reservas** y **ms-tickets**.
+Los servicios implementados son **ms-reservas**, **ms-tickets** y **ms-mensajeria**.
 
 ## Arquitectura
 
@@ -35,6 +40,12 @@ flowchart LR
     IP --> R[ms-reservas :8081]
     IP --> T[ms-tickets :8080]
     T -->|REST + mismo JWT| R
+    IP --> M[ms-mensajeria :8082]
+    T -->|ticket OK| Q1[[RabbitMQ<br/>cola 1]]
+    T -->|ticket con error| Q2[[RabbitMQ<br/>cola 2 errores]]
+    Q1 -.->|dead-letter si no se puede guardar| Q2
+    M -->|consume| Q1
+    M --> O[(Oracle Cloud<br/>TICKETS_COLA)]
     R --> DB[(PostgreSQL)]
     T --> DB
     E[EFS] -->|NFS| H[EC2 /mnt/efs]
@@ -61,9 +72,33 @@ Solo `GET /actuator/health` es público, porque `deploy.sh` lo usa para comproba
 |---|---|
 | `AZURE_TENANT_ID` | ID de directorio (tenant) de Azure AD |
 | `AZURE_CLIENT_ID` | ID de aplicación (cliente) de la app registrada |
-| `AZURE_REQUIRED_ROLE` | Opcional. App role exigido (ej. `Tickets.Gestion`); vacío = basta token válido |
+| `AZURE_APP_ID_URI` | URI de id. de aplicación (tenant B2C: `https://<tenant>.onmicrosoft.com/<client-id>`) |
+| `AZURE_ROLE_DESCARGA` / `AZURE_ROLE_GESTION` | Opcionales. Por defecto `Tickets.Descarga` y `Tickets.Gestion` |
+| `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` | Usuario del contenedor RabbitMQ (lo usan también los microservicios) |
+| `ORACLE_URL` | `jdbc:oracle:thin:@<bd>_high?TNS_ADMIN=/app/wallet` |
+| `ORACLE_USER` / `ORACLE_PASSWORD` | Usuario de Oracle Autonomous Database |
 
-En EC2 se agregan a `/opt/reservas/app.env`; `deploy.sh` se detiene si faltan. En local se exportan antes de `scripts/run-local.sh`.
+En EC2 se agregan a `/opt/reservas/app.env` y el wallet de Oracle se descomprime en `/opt/reservas/wallet`; `deploy.sh` se detiene si falta algo. En local se exportan antes de `scripts/run-local.sh`.
+
+### Roles
+
+| App Role | Endpoints permitidos |
+|---|---|
+| `Tickets.Descarga` | `GET /api/tickets/{id}/archivo`, `GET /api/tickets/descarga` |
+| `Tickets.Gestion` | Todos los demás (eventos, reservas, tickets, mensajes) |
+
+Un token sin el rol correcto recibe `403`. El API Gateway valida el token (emisor y audiencia); el rol lo exige Spring Security, porque el JWT Authorizer de HTTP API solo compara *scopes* y los tokens de aplicación traen el claim `roles`.
+
+## Colas RabbitMQ
+
+| Cola | Contenido |
+|---|---|
+| `tickets.cola1` | Tickets correctos: `GENERAR`, `MODIFICAR`, `SUBIR_S3`, `ELIMINAR` (resultado `OK`) |
+| `tickets.cola2.errores` | Tickets fallidos (duplicado, reserva inexistente, datos inválidos, S3 caído) y mensajes que el consumidor rechazó |
+
+- **Productor** ([TicketPublisher](ms-tickets/src/main/java/cl/duoc/tickets/TicketPublisher.java)): único componente que transmite a ambas colas, por el exchange `tickets.exchange`. Si la cola 1 no acepta el mensaje, lo envía a la cola 2.
+- **Consumidor** ([ConsumidorService](ms-mensajeria/src/main/java/cl/duoc/mensajeria/ConsumidorService.java)): `POST /api/mensajes/procesar` lee la cola 1 con confirmación manual; guarda en Oracle y confirma (`ack`). Si falla, rechaza sin reencolar y RabbitMQ lo mueve a la cola 2 (`x-dead-letter-exchange = tickets.dlx`).
+- La consola de RabbitMQ queda en `http://<IP_ELASTICA>:15672`.
 
 ### Rutas registradas en API Gateway
 
@@ -83,6 +118,10 @@ En EC2 se agregan a `/opt/reservas/app.env`; `deploy.sh` se detiene si faltan. E
 | DELETE | `/api/tickets/{id}` | ms-tickets :8080 |
 | POST | `/api/tickets/{id}/s3` | ms-tickets :8080 |
 | GET | `/api/tickets/{id}/archivo` | ms-tickets :8080 |
+| POST | `/api/mensajes/procesar` | ms-mensajeria :8082 |
+| GET | `/api/mensajes` | ms-mensajeria :8082 |
+| GET | `/api/mensajes/colas` | ms-mensajeria :8082 |
+| GET | `/api/mensajes/errores` | ms-mensajeria :8082 |
 
 Todas usan el JWT Authorizer `azure-ad`. Cada integración HTTP reescribe la ruta con `overwrite:path = $request.path`.
 
@@ -135,14 +174,14 @@ java -jar ms-tickets/target/ms-tickets-1.0.0.jar --spring.profiles.active=local
 | Reservas | `http://localhost:8081/actuator/health` |
 | Tickets | `http://localhost:8080/actuator/health` |
 
-Ambos deben responder `{"status":"UP"}`. El resto de endpoints responde `401` hasta enviar un token de Azure AD. Los datos locales se conservan en `.local/`, excluido de Git.
+Ambos deben responder `{"status":"UP"}`. ms-mensajeria necesita RabbitMQ y Oracle, por eso se prueba en EC2. El resto de endpoints responde `401` hasta enviar un token de Azure AD. Los datos locales se conservan en `.local/`, excluido de Git.
 
 ### 4. Probar las API
 
 En Postman importa [la colección](postman/Reservas-Tickets.postman_collection.json) y [el entorno Local](postman/Local.postman_environment.json). Completa `tenantId`, `clientId` y `clientSecret` en el entorno (el secreto no se sube a Git), selecciona el entorno y ejecuta las solicitudes en orden: `S3` obtiene el token y el resto lo hereda. Para AWS importa [el entorno AWS](postman/AWS.postman_environment.json): `reservasUrl` y `ticketsUrl` llevan la URL de invocación del API Gateway; `ec2ReservasUrl` y `ec2TicketsUrl`, la IP elástica (solo para salud y la prueba de acceso directo). Con los servicios locales encendidos también puedes ejecutar:
 
 ```bash
-ACCESS_TOKEN=<jwt> python3 scripts/smoke.py
+ACCESS_TOKEN=<jwt S3> ACCESS_TOKEN_DESCARGA=<jwt S6> python3 scripts/smoke.py
 ```
 
 ## Endpoints
@@ -174,12 +213,22 @@ ACCESS_TOKEN=<jwt> python3 scripts/smoke.py
 
 Filtros: `eventoId`, `usuarioId`, `desde`, `hasta`, `estadoArchivo`, `page`, `size`. Fechas UTC: `desde` inclusivo y `hasta` exclusivo.
 
+### Mensajería — puerto 8082
+
+| Método | Ruta | Función |
+|---|---|---|
+| POST | `/api/mensajes/procesar?max=50` | Consumir la cola 1 y guardar en Oracle Cloud |
+| GET | `/api/mensajes?ticketId=...` / `?eventoId=...` | Tickets guardados en `TICKETS_COLA` |
+| GET | `/api/mensajes/colas` | Mensajes en la cola 1 y en la cola 2 |
+| GET | `/api/mensajes/errores?max=20` | Ver la cola 2 sin consumirla |
+
 ## Estructura
 
 ```text
 ├── README.md
 ├── ms-reservas/                   # Eventos, reservas y estadísticas
-├── ms-tickets/                    # PDF, EFS, S3 e historial
+├── ms-tickets/                    # PDF, EFS, S3, historial y productor RabbitMQ
+├── ms-mensajeria/                 # Consumidor de la cola 1 → Oracle Cloud
 ├── .github/workflows/ci-cd.yml     # Pruebas, imágenes y despliegue
 ├── deploy/                       # Preparación EC2, despliegue e IAM
 ├── postman/                      # Colección y entornos Local/AWS
@@ -188,6 +237,6 @@ Filtros: `eventoId`, `usuarioId`, `desde`, `hasta`, `estadoArchivo`, `page`, `si
 
 ## Alcance
 
-Proyecto académico: una EC2 y una réplica de cada servicio. Acceso HTTP limitado a las IP de los integrantes mediante el security group. La autenticación es de aplicación a aplicación (client credentials de Azure AD); no incluye pasarela de pagos y `PAGADA` registra un pago simulado.
+Proyecto académico: una EC2 y una réplica de cada servicio. Los puertos 8080–8082 quedan abiertos para el API Gateway, pero todo endpoint exige JWT; la consola de RabbitMQ (15672) se limita a la IP del integrante. La autenticación es de aplicación a aplicación (client credentials de Azure AD); no incluye pasarela de pagos y `PAGADA` registra un pago simulado.
 
 El despliegue recrea contenedores con una interrupción breve. PostgreSQL conserva datos en un volumen Docker sobre EBS. Las imágenes se identifican con el SHA del commit.

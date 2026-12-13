@@ -23,7 +23,8 @@ import org.springframework.security.oauth2.server.resource.web.access.BearerToke
 import org.springframework.security.web.SecurityFilterChain;
 
 /**
- * Todos los endpoints exigen un JWT emitido por Azure AD (Microsoft Entra ID) para esta API.
+ * Todos los endpoints exigen un JWT emitido por Azure AD (Microsoft Entra ID) para esta API
+ * y un App Role (claim roles) según el endpoint.
  * Solo /actuator/health queda público para que el despliegue compruebe el arranque.
  */
 @Configuration
@@ -32,8 +33,12 @@ public class SecurityConfig {
   private static final Pattern GUID =
       Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
-  @Value("${azure.required-role:}")
-  String requiredRole;
+  // Tickets.Descarga: solo descargar tickets. Tickets.Gestion: el resto de los endpoints.
+  @Value("${azure.role-descarga:Tickets.Descarga}")
+  String roleDescarga;
+
+  @Value("${azure.role-gestion:Tickets.Gestion}")
+  String roleGestion;
 
   @Bean
   SecurityFilterChain api(HttpSecurity http, ObjectMapper json) throws Exception {
@@ -43,8 +48,9 @@ public class SecurityConfig {
             a -> {
               a.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**")
                   .permitAll();
-              if (requiredRole.isBlank()) a.anyRequest().authenticated();
-              else a.anyRequest().hasRole(requiredRole);
+              a.requestMatchers(HttpMethod.GET, "/api/tickets/descarga", "/api/tickets/*/archivo")
+                  .hasRole(roleDescarga);
+              a.anyRequest().hasRole(roleGestion);
             })
         .oauth2ResourceServer(
             o ->
@@ -57,7 +63,14 @@ public class SecurityConfig {
                     .accessDeniedHandler(
                         (req, res, ex) -> {
                           new BearerTokenAccessDeniedHandler().handle(req, res, ex);
-                          write(json, res, 403, "El token no tiene el rol requerido: " + requiredRole);
+                          write(
+                              json,
+                              res,
+                              403,
+                              "Rol insuficiente: las descargas exigen "
+                                  + roleDescarga
+                                  + " y el resto de los endpoints "
+                                  + roleGestion);
                         }))
         .httpBasic(b -> b.disable())
         .formLogin(f -> f.disable())

@@ -18,7 +18,11 @@ import java.util.zip.ZipInputStream;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.*;
+import org.springframework.amqp.AmqpConnectException;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.*;
@@ -67,11 +71,12 @@ class TicketsIntegrationTest {
     mvc =
         MockMvcBuilders.webAppContextSetup(context)
             .apply(springSecurity())
-            .defaultRequest(get("/").with(jwt()))
+            .defaultRequest(get("/").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Gestion"))))
             .build();
   }
   @MockitoBean ObjectStore store;
   @MockitoBean ReservasClient reservas;
+  @MockitoBean RabbitTemplate rabbit;
   final Map<String, byte[]> objects = new ConcurrentHashMap<>();
   UUID eventId;
 
@@ -295,14 +300,14 @@ class TicketsIntegrationTest {
   @Test
   void restReturnsPdfHeadersAndValidationErrors() throws Exception {
     var t = create();
-    mvc.perform(get("/api/tickets/" + t.id + "/archivo"))
+    mvc.perform(get("/api/tickets/" + t.id + "/archivo").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Descarga"))))
         .andExpect(status().isOk())
         .andExpect(content().contentType("application/pdf"))
         .andExpect(header().string("X-Checksum-SHA256", t.sha256));
     mvc.perform(post("/api/tickets").contentType("application/json").content("{}"))
         .andExpect(status().isBadRequest());
     mvc.perform(get("/api/tickets?size=101")).andExpect(status().isBadRequest());
-    mvc.perform(get("/api/tickets/" + UUID.randomUUID() + "/archivo"))
+    mvc.perform(get("/api/tickets/" + UUID.randomUUID() + "/archivo").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Tickets.Descarga"))))
         .andExpect(status().isNotFound());
   }
 
@@ -318,5 +323,84 @@ class TicketsIntegrationTest {
                         + "\",\"titular\":\"Ana\",\"asiento\":\"A-1\"}"))
         .andExpect(status().isServiceUnavailable())
         .andExpect(jsonPath("$.ticketId").isNotEmpty());
+  }
+
+  // ---------- RabbitMQ: cola 1 (OK) y cola 2 (errores) ----------
+
+  TicketMensaje enviado(String routingKey) {
+    var captor = ArgumentCaptor.forClass(Object.class);
+    verify(rabbit, atLeastOnce())
+        .convertAndSend(eq(ColasConfig.EXCHANGE), eq(routingKey), captor.capture());
+    return (TicketMensaje) captor.getValue();
+  }
+
+  @Test
+  void generatedTicketIsPublishedToQueue1() {
+    var t = create();
+    var m = enviado(ColasConfig.RK_OK);
+    assertThat(m.operacion()).isEqualTo("GENERAR");
+    assertThat(m.resultado()).isEqualTo("OK");
+    assertThat(m.ticketId()).isEqualTo(t.id);
+    assertThat(m.s3Key()).isEqualTo(t.s3Key);
+    assertThat(m.precio()).isEqualByComparingTo("15000");
+    verify(rabbit, never()).convertAndSend(eq(ColasConfig.EXCHANGE), eq(ColasConfig.RK_ERROR), any(Object.class));
+  }
+
+  @Test
+  void failedTicketIsPublishedToQueue2() {
+    var t = create();
+    clearInvocations(rabbit);
+    assertThatThrownBy(() -> service.create(new Api.NuevoTicket(t.reservaId, "Otro", "B-1")))
+        .hasMessageContaining("409");
+    var m = enviado(ColasConfig.RK_ERROR);
+    assertThat(m.operacion()).isEqualTo("GENERAR");
+    assertThat(m.resultado()).isEqualTo("ERROR");
+    assertThat(m.reservaId()).isEqualTo(t.reservaId);
+    assertThat(m.error()).startsWith("409");
+    verify(rabbit, never()).convertAndSend(eq(ColasConfig.EXCHANGE), eq(ColasConfig.RK_OK), any(Object.class));
+  }
+
+  @Test
+  void storageFailureSendsPersistedTicketToQueue2() {
+    doThrow(new IllegalStateException("S3 down")).when(store).put(anyString(), any());
+    assertThatThrownBy(this::create).isInstanceOf(StorageFailure.class);
+    var m = enviado(ColasConfig.RK_ERROR);
+    assertThat(m.ticketId()).isNotNull();
+    assertThat(m.estadoArchivo()).isEqualTo("PENDIENTE_S3");
+  }
+
+  @Test
+  void ticketGoesToQueue2WhenQueue1Rejects() {
+    doThrow(new AmqpConnectException(new java.net.ConnectException("cola 1 caída")))
+        .when(rabbit)
+        .convertAndSend(eq(ColasConfig.EXCHANGE), eq(ColasConfig.RK_OK), any(Object.class));
+    var t = create(); // La respuesta HTTP no depende de RabbitMQ.
+    var m = enviado(ColasConfig.RK_ERROR);
+    assertThat(m.ticketId()).isEqualTo(t.id);
+    assertThat(m.error()).contains("cola 1");
+  }
+
+  @Test
+  void editUploadAndDeleteArePublished() {
+    var t = create();
+    service.edit(t.id, new Api.EditarTicket("Ana González", "B-10"));
+    service.upload(t.id);
+    service.delete(t.id);
+    var captor = ArgumentCaptor.forClass(Object.class);
+    verify(rabbit, times(4))
+        .convertAndSend(eq(ColasConfig.EXCHANGE), eq(ColasConfig.RK_OK), captor.capture());
+    assertThat(captor.getAllValues().stream().map(o -> ((TicketMensaje) o).operacion()))
+        .containsExactly("GENERAR", "MODIFICAR", "SUBIR_S3", "ELIMINAR");
+  }
+
+  @Test
+  void invalidTicketRequestIsPublishedToQueue2() throws Exception {
+    mvc.perform(
+            post("/api/tickets")
+                .contentType("application/json")
+                .content("{\"reservaId\":\"" + UUID.randomUUID() + "\",\"titular\":\"\",\"asiento\":\"A-1\"}"))
+        .andExpect(status().isBadRequest());
+    var m = enviado(ColasConfig.RK_ERROR);
+    assertThat(m.error()).startsWith("400").contains("titular");
   }
 }

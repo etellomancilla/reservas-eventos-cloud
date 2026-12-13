@@ -20,6 +20,7 @@ public class TicketsService {
   private final ReservasClient reservas;
   private final ObjectStore store;
   private final PdfService pdf;
+  private final TicketPublisher colas;
   private final long retentionHours;
 
   public TicketsService(
@@ -27,17 +28,82 @@ public class TicketsService {
       ReservasClient reservas,
       ObjectStore store,
       PdfService pdf,
+      TicketPublisher colas,
       @Value("${tickets.retention-hours}") long retentionHours) {
     this.repo = repo;
     this.reservas = reservas;
     this.store = store;
     this.pdf = pdf;
+    this.colas = colas;
     this.retentionHours = retentionHours;
+  }
+
+  // Cada operación de ticket termina en una cola: la 1 si resultó bien, la 2 si falló.
+  public synchronized Ticket create(Api.NuevoTicket body) {
+    try {
+      Ticket t = generar(body);
+      colas.exito("GENERAR", t);
+      return t;
+    } catch (RuntimeException e) {
+      colas.fallo("GENERAR", afectado(e, borrador(null, body.reservaId(), body.titular(), body.asiento())), e);
+      throw e;
+    }
+  }
+
+  public synchronized Ticket edit(UUID id, Api.EditarTicket body) {
+    try {
+      Ticket t = modificar(id, body);
+      colas.exito("MODIFICAR", t);
+      return t;
+    } catch (RuntimeException e) {
+      colas.fallo("MODIFICAR", actual(id, body.titular(), body.asiento()), e);
+      throw e;
+    }
+  }
+
+  public synchronized Ticket upload(UUID id) {
+    try {
+      Ticket t = subir(id);
+      colas.exito("SUBIR_S3", t);
+      return t;
+    } catch (RuntimeException e) {
+      colas.fallo("SUBIR_S3", actual(id, null, null), e);
+      throw e;
+    }
+  }
+
+  public synchronized void delete(UUID id) {
+    try {
+      eliminar(id);
+      colas.exito("ELIMINAR", get(id));
+    } catch (RuntimeException e) {
+      colas.fallo("ELIMINAR", actual(id, null, null), e);
+      throw e;
+    }
+  }
+
+  /** Ticket sin guardar con los datos recibidos, para informar el fallo en la cola 2. */
+  static Ticket borrador(UUID id, UUID reservaId, String titular, String asiento) {
+    Ticket t = new Ticket();
+    t.id = id;
+    t.reservaId = reservaId;
+    t.titular = titular;
+    t.asiento = asiento;
+    return t;
+  }
+
+  private Ticket actual(UUID id, String titular, String asiento) {
+    return repo.findById(id).orElseGet(() -> borrador(id, null, titular, asiento));
+  }
+
+  private Ticket afectado(RuntimeException e, Ticket recibido) {
+    if (e instanceof StorageFailure f) return repo.findById(f.ticketId).orElse(recibido);
+    return recibido;
   }
 
   // Una réplica de Tickets en esta evaluación: serializa edición/subida/borrado/limpieza.
   // Las llamadas saveAndFlush confirman cada estado antes de contactar S3.
-  public synchronized Ticket create(Api.NuevoTicket body) {
+  private Ticket generar(Api.NuevoTicket body) {
     if (repo.existsByReservaId(body.reservaId()))
       throw error(409, "La reserva ya tiene un ticket; usa su ID para reintentar");
     var r = reservas.reserva(body.reservaId());
@@ -74,7 +140,7 @@ public class TicketsService {
       throw error(409, "Borrado pendiente; reintenta DELETE");
   }
 
-  public synchronized Ticket edit(UUID id, Api.EditarTicket body) {
+  private Ticket modificar(UUID id, Api.EditarTicket body) {
     Ticket t = get(id);
     active(t);
     t.titular = body.titular();
@@ -115,7 +181,7 @@ public class TicketsService {
     return repo.saveAndFlush(t);
   }
 
-  public synchronized Ticket upload(UUID id) {
+  private Ticket subir(UUID id) {
     Ticket t = get(id);
     active(t);
     Path file = pdf.path(t.s3Key);
@@ -148,7 +214,7 @@ public class TicketsService {
     return data;
   }
 
-  public synchronized void delete(UUID id) {
+  private void eliminar(UUID id) {
     Ticket t = get(id);
     if (t.estadoArchivo == Ticket.Estado.ELIMINADO) return;
     t.estadoArchivo = Ticket.Estado.BORRANDO;

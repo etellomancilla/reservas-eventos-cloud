@@ -16,3 +16,7 @@
 /documentacion.zip
 /ms-administracion-archivos/
 /scripts/package-docs.py
+
+# Wallet de Oracle Cloud (contiene credenciales)
+Wallet_*.zip
+wallet/
