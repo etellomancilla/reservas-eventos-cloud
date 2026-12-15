@@ -2,5 +2,5 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>cl.duoc</groupId><artifactId>reservas-eventos</artifactId><version>1.0.0</version>
   <packaging>pom</packaging>
-  <modules><module>ms-reservas</module><module>ms-tickets</module><module>ms-mensajeria</module></modules>
+  <modules><module>ms-reservas</module><module>ms-tickets</module><module>ms-mensajeria</module><module>ms-bff</module></modules>
 </project>

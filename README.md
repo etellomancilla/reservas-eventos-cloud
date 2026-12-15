@@ -125,6 +125,44 @@ Un token sin el rol correcto recibe `403`. El API Gateway valida el token (emiso
 
 Todas usan el JWT Authorizer `azure-ad`. Cada integración HTTP reescribe la ruta con `overwrite:path = $request.path`.
 
+## Examen final: tienda de entradas (frontend + BFF + Azure AD B2C)
+
+```
+Navegador ── login (MSAL, código + PKCE) ──> Azure AD B2C (flujo B2C_1_signupsignin)
+   │  token de usuario (aud = tienda-api, scp = Eventos.Leer Compras.Crear, jobTitle)
+   ▼
+API Gateway ── GET / y GET /{archivo} ──> frontend (nginx, EC2:8083)
+            ── /api/bff/* (autorizador azure-b2c-usuarios) ──> ms-bff (EC2:8084)
+                                                                 │ token de servicio bff-servicio
+                                                                 ├─> ms-reservas / ms-tickets (S3)
+                                                                 ├─> RabbitMQ compras.pendientes / compras.errores
+                                                                 └─> Oracle Cloud (tabla COMPRAS)
+```
+
+| Endpoint del BFF | Permiso | Descripción |
+|---|---|---|
+| `GET /api/bff/me` | sesión iniciada | Nombre, correo, roles y permisos del usuario |
+| `GET /api/bff/eventos` | `Eventos.Leer` | Eventos próximos con nombre, fecha, precio y cupos |
+| `POST /api/bff/eventos` | rol `ADMIN` | Agregar evento |
+| `POST /api/bff/compras` | `Compras.Crear` | **Productor**: `{eventoId, cantidad}` → 202 con el resumen (evento, entradas, precio unitario, total); guarda en Oracle y publica en `compras.pendientes` |
+| `POST /api/bff/compras/procesar` | rol `ADMIN` | **Consumidor**: crea las reservas y entradas PDF; si falla revierte y la compra pasa a `compras.errores` |
+| `GET /api/bff/compras` | `Compras.Crear` | Mis compras (`?todas=true` para ADMIN) |
+| `GET /api/bff/compras/{id}/entradas` | `Compras.Crear` | ZIP con los PDF de la compra (desde S3) |
+| `GET /api/bff/colas` | rol `ADMIN` | Mensajes en `compras.pendientes` y `compras.errores` |
+
+Rol `ADMIN`: usuario de B2C cuyo atributo **Cargo** (`jobTitle`) es `ADMIN`; todos los demás son `CLIENTE`.
+
+| Variable (app.env) | Valor |
+|---|---|
+| `B2C_TENANT_NAME` | Nombre del tenant B2C (sin `.onmicrosoft.com`) |
+| `B2C_POLICY` | Opcional. Por defecto `B2C_1_signupsignin` |
+| `B2C_API_CLIENT_ID` | ID de cliente de la app `tienda-api` |
+| `B2C_API_URI` | URI de id. de aplicación de `tienda-api` |
+| `SPA_CLIENT_ID` | ID de cliente de la app `tienda-frontend` |
+| `BFF_CLIENT_ID` / `BFF_CLIENT_SECRET` | App `bff-servicio` (roles `Tickets.Gestion` y `Tickets.Descarga`) |
+
+Scripts de base de datos Oracle: [db/oracle](db/oracle) (`01_tickets_cola.sql`, `02_compras.sql`, `03_consultas.sql`).
+
 ## Ejecutar en tu computador
 
 Este modo usa **H2 persistente** y **S3 simulado en disco**. Permite probar las API antes de crear AWS; la evidencia real de EFS/S3 se obtiene en EC2.
@@ -229,6 +267,9 @@ Filtros: `eventoId`, `usuarioId`, `desde`, `hasta`, `estadoArchivo`, `page`, `si
 ├── ms-reservas/                   # Eventos, reservas y estadísticas
 ├── ms-tickets/                    # PDF, EFS, S3, historial y productor RabbitMQ
 ├── ms-mensajeria/                 # Consumidor de la cola 1 → Oracle Cloud
+├── ms-bff/                        # Backend for Frontend: compras, cola compras.pendientes, Oracle
+├── frontend/                      # Tienda web (HTML/JS + MSAL + Azure AD B2C), nginx
+├── db/oracle/                     # Scripts SQL de Oracle Autonomous Database
 ├── .github/workflows/ci-cd.yml     # Pruebas, imágenes y despliegue
 ├── deploy/                       # Preparación EC2, despliegue e IAM
 ├── postman/                      # Colección y entornos Local/AWS

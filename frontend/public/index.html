@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tienda de entradas</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js"></script>
+  <script src="msal-browser.min.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Tienda de entradas</h1>
+    <div id="sesion">
+      <span id="usuario"></span>
+      <button id="btn-login">Iniciar sesión</button>
+      <button id="btn-logout" class="secundario" hidden>Cerrar sesión</button>
+    </div>
+  </header>
+
+  <main>
+    <p id="aviso" class="aviso" hidden></p>
+
+    <section id="bienvenida">
+      <h2>Bienvenido</h2>
+      <p>Inicia sesión con tu cuenta (Azure AD B2C) para ver los eventos y comprar entradas.
+        Si no tienes cuenta, puedes registrarte desde la misma pantalla de inicio de sesión.</p>
+    </section>
+
+    <section id="eventos" hidden>
+      <div class="titulo">
+        <h2>Eventos disponibles</h2>
+        <button id="btn-eventos" class="secundario">Actualizar</button>
+      </div>
+      <table>
+        <thead><tr><th>Evento</th><th>Fecha</th><th>Precio</th><th>Disponibles</th><th>Cantidad</th><th></th></tr></thead>
+        <tbody id="tabla-eventos"></tbody>
+      </table>
+    </section>
+
+    <section id="resumen" hidden>
+      <h2>Resumen de tu compra</h2>
+      <dl id="resumen-datos"></dl>
+      <p class="nota">Tu compra quedó en la cola de RabbitMQ. Cuando se procese, podrás descargar tus entradas en "Mis compras".</p>
+    </section>
+
+    <section id="compras" hidden>
+      <div class="titulo">
+        <h2>Mis compras</h2>
+        <label id="ver-todas-label" hidden><input type="checkbox" id="ver-todas"> Ver todas (admin)</label>
+        <button id="btn-compras" class="secundario">Actualizar</button>
+      </div>
+      <table>
+        <thead><tr><th>Fecha compra</th><th>Evento</th><th>Entradas</th><th>Total</th><th>Estado</th><th></th></tr></thead>
+        <tbody id="tabla-compras"></tbody>
+      </table>
+    </section>
+
+    <section id="admin" hidden>
+      <h2>Administración</h2>
+      <div class="columnas">
+        <form id="form-evento">
+          <h3>Agregar evento</h3>
+          <label>Nombre <input name="nombre" required maxlength="100"></label>
+          <label>Fecha y hora <input name="fecha" type="datetime-local" required></label>
+          <label>Precio (CLP) <input name="precio" type="number" min="0" step="1" required></label>
+          <label>Capacidad <input name="capacidad" type="number" min="1" step="1" required></label>
+          <button type="submit">Agregar evento</button>
+        </form>
+        <div>
+          <h3>Cola de compras (RabbitMQ)</h3>
+          <p id="estado-colas">—</p>
+          <button id="btn-procesar">Procesar cola de compras</button>
+          <button id="btn-colas" class="secundario">Ver colas</button>
+          <pre id="resultado-cola"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

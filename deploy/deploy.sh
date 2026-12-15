@@ -16,6 +16,18 @@ for key in RABBITMQ_DEFAULT_USER RABBITMQ_DEFAULT_PASS ORACLE_URL ORACLE_USER OR
   grep -Eq "^$key=.+" /opt/reservas/app.env || {
     echo "Falta $key en /opt/reservas/app.env"; exit 1; }
 done
+# Examen final: usuarios del frontend en Azure AD B2C (tienda-api / tienda-frontend) y
+# credenciales propias del BFF (bff-servicio) para llamar a ms-reservas y ms-tickets.
+for key in B2C_API_CLIENT_ID SPA_CLIENT_ID BFF_CLIENT_ID; do
+  grep -Eq "^$key=[0-9a-fA-F-]{36}$" /opt/reservas/app.env || {
+    echo "Falta $key en /opt/reservas/app.env"; exit 1; }
+done
+grep -Eq '^B2C_TENANT_NAME=[a-z0-9-]{3,60}$' /opt/reservas/app.env || {
+  echo "Falta B2C_TENANT_NAME en /opt/reservas/app.env"; exit 1; }
+grep -Eq '^B2C_API_URI=https://.+' /opt/reservas/app.env || {
+  echo "Falta B2C_API_URI en /opt/reservas/app.env"; exit 1; }
+grep -Eq '^BFF_CLIENT_SECRET=.+' /opt/reservas/app.env || {
+  echo "Falta BFF_CLIENT_SECRET en /opt/reservas/app.env"; exit 1; }
 test -f /opt/reservas/wallet/tnsnames.ora || {
   echo "Falta el wallet de Oracle en /opt/reservas/wallet (tnsnames.ora)"; exit 1; }
 chown -R 10001:10001 /opt/reservas/wallet
@@ -23,6 +35,10 @@ chmod -R u+rwX,go-rwx /opt/reservas/wallet
 # ms-mensajeria usa Oracle: sin las variables SPRING_DATASOURCE_* de PostgreSQL.
 grep -v '^SPRING_DATASOURCE_' /opt/reservas/app.env > /opt/reservas/mensajeria.env
 chmod 600 /opt/reservas/mensajeria.env
+# El frontend solo recibe la configuración pública de B2C (sin contraseñas ni secretos).
+grep -E '^(B2C_TENANT_NAME|B2C_POLICY|SPA_CLIENT_ID|B2C_API_URI|API_BASE)=' /opt/reservas/app.env \
+  > /opt/reservas/frontend.env
+chmod 600 /opt/reservas/frontend.env
 
 # No basta con que exista la carpeta: debe estar sobre NFS/EFS.
 mountpoint -q /mnt/efs
@@ -36,6 +52,8 @@ docker volume inspect reservas-rabbitmq >/dev/null 2>&1 || docker volume create 
 docker pull "$docker_user/ms-reservas:$image_tag"
 docker pull "$docker_user/ms-tickets:$image_tag"
 docker pull "$docker_user/ms-mensajeria:$image_tag"
+docker pull "$docker_user/ms-bff:$image_tag"
+docker pull "$docker_user/frontend:$image_tag"
 if ! docker container inspect reservas-db >/dev/null 2>&1; then
   docker run -d --name reservas-db --restart unless-stopped \
     --network reservas-net --env-file /opt/reservas/app.env \
@@ -93,7 +111,7 @@ docker run -d --name ms-reservas --restart unless-stopped \
   --env-file /opt/reservas/app.env \
   -e SPRING_DATASOURCE_URL=jdbc:postgresql://reservas-db:5432/reservas \
   -e DB_SCHEMA=reservas \
-  -e JAVA_TOOL_OPTIONS=-Xmx512m \
+  -e JAVA_TOOL_OPTIONS=-Xmx384m \
   --label "app.commit=$image_tag" \
   "$docker_user/ms-reservas:$image_tag"
 
@@ -119,7 +137,7 @@ docker run -d --name ms-tickets --restart unless-stopped \
   -e RESERVAS_URL=http://ms-reservas:8080 \
   -e EFS_PATH=/app/efs \
   -e RABBITMQ_HOST=reservas-rabbitmq \
-  -e JAVA_TOOL_OPTIONS=-Xmx512m \
+  -e JAVA_TOOL_OPTIONS=-Xmx384m \
   --mount type=bind,source=/mnt/efs/tickets,target=/app/efs \
   --label "app.commit=$image_tag" \
   "$docker_user/ms-tickets:$image_tag"
@@ -135,9 +153,42 @@ docker run -d --name ms-mensajeria --restart unless-stopped \
   --label "app.commit=$image_tag" \
   "$docker_user/ms-mensajeria:$image_tag"
 wait_app 8082 ms-mensajeria
+
+# BFF del examen final: orquesta la cola compras.pendientes (Oracle Cloud para las compras).
+remove_previous ms-bff
+docker run -d --name ms-bff --restart unless-stopped \
+  --network reservas-net -p 8084:8080 \
+  --env-file /opt/reservas/mensajeria.env \
+  -e RABBITMQ_HOST=reservas-rabbitmq \
+  -e RESERVAS_URL=http://ms-reservas:8080 \
+  -e TICKETS_URL=http://ms-tickets:8080 \
+  -e JAVA_TOOL_OPTIONS=-Xmx384m \
+  --mount type=bind,source=/opt/reservas/wallet,target=/app/wallet,readonly \
+  --label "app.commit=$image_tag" \
+  "$docker_user/ms-bff:$image_tag"
+wait_app 8084 ms-bff
+
+remove_previous frontend
+docker run -d --name frontend --restart unless-stopped \
+  --network reservas-net -p 8083:80 \
+  --env-file /opt/reservas/frontend.env \
+  --label "app.commit=$image_tag" \
+  "$docker_user/frontend:$image_tag"
+frontend_ready=false
+for attempt in $(seq 1 30); do
+  if curl -fsS --max-time 3 http://localhost:8083/config.js | grep -q TIENDA_CONFIG; then
+    frontend_ready=true
+    break
+  fi
+  sleep 2
+done
+if [[ "$frontend_ready" != true ]]; then
+  docker logs --tail 60 frontend
+  exit 1
+fi
 docker exec reservas-rabbitmq rabbitmqctl list_queues name messages
 
 df -h /mnt/efs
 docker exec ms-tickets df -h /app/efs
 docker exec ms-tickets sh -c 'test -w /app/efs && grep " /app/efs " /proc/mounts'
-docker inspect --format '{{.Name}} {{.Config.Image}} {{index .Config.Labels "app.commit"}}' ms-reservas ms-tickets ms-mensajeria
+docker inspect --format '{{.Name}} {{.Config.Image}} {{index .Config.Labels "app.commit"}}' ms-reservas ms-tickets ms-mensajeria ms-bff frontend

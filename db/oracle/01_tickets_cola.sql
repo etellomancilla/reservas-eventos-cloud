@@ -1,0 +1,44 @@
+-- Oracle Autonomous Database (Oracle Cloud) - esquema ADMIN
+-- Tabla TICKETS_COLA: ms-mensajeria guarda aquí cada mensaje consumido de tickets.cola1.
+-- Ejecutar en Database Actions > SQL (botón "Ejecutar script"). Se puede ejecutar más de una vez.
+BEGIN
+  EXECUTE IMMEDIATE q'[
+    CREATE TABLE TICKETS_COLA (
+      MENSAJE_ID        VARCHAR2(36 CHAR)  NOT NULL,
+      OPERACION         VARCHAR2(20 CHAR)  NOT NULL,
+      TICKET_ID         VARCHAR2(36 CHAR)  NOT NULL,
+      RESERVA_ID        VARCHAR2(36 CHAR),
+      EVENTO_ID         VARCHAR2(36 CHAR),
+      USUARIO_ID        VARCHAR2(60 CHAR),
+      TITULAR           VARCHAR2(100 CHAR),
+      ASIENTO           VARCHAR2(30 CHAR),
+      PRECIO            NUMBER(14,2),
+      S3KEY             VARCHAR2(300 CHAR),
+      ESTADO_ARCHIVO    VARCHAR2(20 CHAR),
+      FECHA_OPERACION   TIMESTAMP(6) WITH TIME ZONE,
+      GUARDADO_EN       TIMESTAMP(6) WITH TIME ZONE NOT NULL,
+      CONSTRAINT PK_TICKETS_COLA PRIMARY KEY (MENSAJE_ID)
+    )]';
+EXCEPTION
+  WHEN OTHERS THEN
+    IF SQLCODE != -955 THEN RAISE; END IF; -- ORA-00955: la tabla ya existe
+END;
+/
+
+BEGIN
+  EXECUTE IMMEDIATE 'CREATE INDEX IDX_TICKETS_COLA_TICKET ON TICKETS_COLA (TICKET_ID)';
+EXCEPTION
+  WHEN OTHERS THEN
+    IF SQLCODE NOT IN (-955, -1408) THEN RAISE; END IF; -- ya existe
+END;
+/
+
+BEGIN
+  EXECUTE IMMEDIATE 'CREATE INDEX IDX_TICKETS_COLA_EVENTO ON TICKETS_COLA (EVENTO_ID)';
+EXCEPTION
+  WHEN OTHERS THEN
+    IF SQLCODE NOT IN (-955, -1408) THEN RAISE; END IF;
+END;
+/
+
+COMMENT ON TABLE TICKETS_COLA IS 'Tickets consumidos desde la cola tickets.cola1 de RabbitMQ (ms-mensajeria)';

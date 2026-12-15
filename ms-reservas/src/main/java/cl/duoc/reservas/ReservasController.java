@@ -20,6 +20,12 @@ public class ReservasController {
     return service.crearEvento(body);
   }
 
+  /** Eventos futuros con nombre, fecha, precio y cupos disponibles. */
+  @GetMapping("/eventos")
+  public java.util.List<Api.EventoDisponible> eventos() {
+    return service.eventosDisponibles();
+  }
+
   @GetMapping("/eventos/{id}")
   public Evento evento(@PathVariable UUID id) {
     return service.evento(id);

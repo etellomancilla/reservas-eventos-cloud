@@ -1,8 +1,8 @@
 {
   "info": {
-    "name": "Reservas y Tickets · RabbitMQ + Azure AD (roles) + API Gateway",
+    "name": "Reservas y Tickets · Examen final (BFF + Azure AD B2C + RabbitMQ + API Gateway)",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Ejecutar en orden. S1–S5: seguridad (sin token, token falso, token del rol Gestión, acceso directo a EC2). S6: token del rol Descarga. Todas las solicitudes heredan Bearer {{accessToken}} (rol Tickets.Gestion); las de descarga usan {{accessTokenDescarga}} (rol Tickets.Descarga). R1–R3: un rol no puede usar los endpoints del otro (403). Q1–Q5: colas RabbitMQ (cola 1 → Oracle Cloud, cola 2 errores). Con el entorno AWS, reservasUrl, ticketsUrl y mensajeriaUrl apuntan a la Invoke URL del API Gateway."
+    "description": "Ejecutar en orden. S1–S5: seguridad (sin token, token falso, token del rol Gestión, acceso directo a EC2). S6: token del rol Descarga. Todas las solicitudes heredan Bearer {{accessToken}} (rol Tickets.Gestion); las de descarga usan {{accessTokenDescarga}} (rol Tickets.Descarga). R1–R3: un rol no puede usar los endpoints del otro (403). Q1–Q5: colas RabbitMQ (cola 1 → Oracle Cloud, cola 2 errores). Con el entorno AWS, reservasUrl, ticketsUrl y mensajeriaUrl apuntan a la Invoke URL del API Gateway. Carpeta EFT: tienda de entradas para usuarios finales (frontend + BFF) con Azure AD B2C; T6/T7 producen en compras.pendientes y T11 la consume."
   },
   "item": [
     {
@@ -1252,6 +1252,635 @@
           }
         }
       ]
+    },
+    {
+      "name": "EFT · Tienda: frontend, BFF, Azure AD B2C y cola de compras",
+      "description": "Antes de ejecutar: abre esta carpeta > Authorization > Get New Access Token, inicia sesión con el usuario ADMIN de Azure AD B2C y pulsa Use Token. Todas las solicitudes heredan ese token (OAuth 2.0 código de autorización + PKCE). T2 necesita que antes se haya ejecutado S3.",
+      "auth": {
+        "type": "oauth2",
+        "oauth2": [
+          {
+            "key": "grant_type",
+            "value": "authorization_code_with_pkce",
+            "type": "string"
+          },
+          {
+            "key": "authUrl",
+            "value": "https://{{b2cTenantName}}.b2clogin.com/{{b2cTenantName}}.onmicrosoft.com/{{b2cPolicy}}/oauth2/v2.0/authorize",
+            "type": "string"
+          },
+          {
+            "key": "accessTokenUrl",
+            "value": "https://{{b2cTenantName}}.b2clogin.com/{{b2cTenantName}}.onmicrosoft.com/{{b2cPolicy}}/oauth2/v2.0/token",
+            "type": "string"
+          },
+          {
+            "key": "clientId",
+            "value": "{{spaClientId}}",
+            "type": "string"
+          },
+          {
+            "key": "scope",
+            "value": "openid offline_access {{b2cApiUri}}/Eventos.Leer {{b2cApiUri}}/Compras.Crear",
+            "type": "string"
+          },
+          {
+            "key": "redirect_uri",
+            "value": "https://oauth.pstmn.io/v1/callback",
+            "type": "string"
+          },
+          {
+            "key": "useBrowser",
+            "value": false,
+            "type": "boolean"
+          },
+          {
+            "key": "challengeAlgorithm",
+            "value": "S256",
+            "type": "string"
+          },
+          {
+            "key": "client_authentication",
+            "value": "body",
+            "type": "string"
+          },
+          {
+            "key": "tokenName",
+            "value": "Usuario ADMIN B2C",
+            "type": "string"
+          },
+          {
+            "key": "addTokenTo",
+            "value": "header",
+            "type": "string"
+          },
+          {
+            "key": "authRequestParams",
+            "value": [],
+            "type": "any"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "T0 · Frontend publicado en API Gateway",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{frontendUrl}}/",
+            "description": "Página del frontend (nginx en EC2:8083) publicada por la ruta GET / del API Gateway, sin autorizador.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Es la tienda\", () => pm.expect(pm.response.text()).to.include(\"Tienda de entradas\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T1 · BFF sin token → 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{bffUrl}}/api/bff/eventos",
+            "description": "El autorizador azure-b2c-usuarios del API Gateway exige el token del usuario.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401 sin token\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T2 · Token de servicio (no es de usuario) → 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{bffUrl}}/api/bff/eventos",
+            "description": "Ejecuta antes S3. Un token client credentials (emisor login.microsoftonline.com) no sirve en el BFF: su emisor y audiencia son otros.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401: el BFF solo acepta tokens de usuarios de Azure AD B2C\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T3 · Mi perfil: roles y permisos",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{bffUrl}}/api/bff/me",
+            "description": "Inicia sesión con el usuario administrador (atributo Cargo = ADMIN)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test(\"Permisos delegados del token (scp)\", () => pm.expect(b.permisos).to.include.members([\"Eventos.Leer\", \"Compras.Crear\"]));",
+                  "pm.test(\"Usuario administrador (Cargo = ADMIN)\", () => pm.expect(b.roles).to.include(\"ADMIN\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T4 · Agregar evento (ADMIN)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/api/bff/eventos",
+            "description": "Solo usuarios con rol ADMIN. Capacidad 5 para mostrar el control de cupos.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nombre\": \"Festival Cloud Native\",\n  \"fecha\": \"{{tiendaFecha}}\",\n  \"precio\": 12000,\n  \"capacidad\": 5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"tiendaFecha\", new Date(Date.now() + 20*86400000).toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set(\"tiendaEventoId\", pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T5 · Mostrar eventos disponibles",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{bffUrl}}/api/bff/eventos",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const ev = pm.response.json().find(e => e.id === pm.collectionVariables.get(\"tiendaEventoId\"));",
+                  "pm.test(\"Aparece el evento con nombre, fecha y precio\", () => { pm.expect(ev).to.be.an(\"object\"); pm.expect(ev.nombre).to.eql(\"Festival Cloud Native\"); pm.expect(ev.precio).to.eql(12000); pm.expect(ev.fecha).to.be.a(\"string\"); });",
+                  "pm.test(\"5 entradas disponibles\", () => pm.expect(ev.disponibles).to.eql(5));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T6 · Comprar 2 entradas → resumen (productor)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/api/bff/compras",
+            "description": "Endpoint productor: guarda la compra en Oracle (COMPRAS) y publica un mensaje en compras.pendientes.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventoId\": \"{{tiendaEventoId}}\",\n  \"cantidad\": 2\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 202: la compra quedó en la cola\", () => pm.response.to.have.status(202));",
+                  "const b = pm.response.json();",
+                  "pm.collectionVariables.set(\"compra1\", b.compraId);",
+                  "pm.test(\"Resumen: evento, entradas, precio unitario y total\", () => { pm.expect(b.evento.nombre).to.eql(\"Festival Cloud Native\"); pm.expect(b.cantidad).to.eql(2); pm.expect(b.precioUnitario).to.eql(12000); pm.expect(b.total).to.eql(24000); });",
+                  "pm.test(\"Estado EN_COLA\", () => pm.expect(b.estado).to.eql(\"EN_COLA\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T7 · Comprar 4 entradas (se valida al procesar)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/api/bff/compras",
+            "description": "Todavía hay 5 cupos (las reservas se crean al procesar). Al procesar, solo quedarán 3 y esta compra se rechazará y pasará a compras.errores.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventoId\": \"{{tiendaEventoId}}\",\n  \"cantidad\": 4\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+                  "pm.collectionVariables.set(\"compra2\", pm.response.json().compraId);",
+                  "pm.test(\"Total 48000\", () => pm.expect(pm.response.json().total).to.eql(48000));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T8 · Más entradas que la capacidad → 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/api/bff/compras",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventoId\": \"{{tiendaEventoId}}\",\n  \"cantidad\": 6\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 409\", () => pm.response.to.have.status(409));",
+                  "pm.test(\"Indica cuántas quedan\", () => pm.expect(pm.response.json().message).to.include(\"Solo quedan\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T9 · Cantidad inválida → 400",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/api/bff/compras",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventoId\": \"{{tiendaEventoId}}\",\n  \"cantidad\": 0\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T10 · Estado de la cola de compras (ADMIN)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{bffUrl}}/api/bff/colas",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Hay compras pendientes\", () => pm.expect(pm.response.json().pendientes).to.be.at.least(2));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T11 · Procesar cola de compras (consumidor, ADMIN)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{bffUrl}}/api/bff/compras/procesar?max=20",
+            "description": "Endpoint consumidor: por cada compra crea las reservas en ms-reservas y las entradas PDF en ms-tickets (S3). Si falla, revierte y la envía a compras.errores (dead-letter)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test(\"Se confirmó al menos una compra\", () => pm.expect(b.confirmadas).to.be.at.least(1));",
+                  "pm.test(\"Se rechazó al menos una (a compras.errores)\", () => pm.expect(b.rechazadas).to.be.at.least(1));",
+                  "pm.test(\"Cola vacía\", () => pm.expect(b.pendientes).to.eql(0));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T12 · Mis compras: confirmada y rechazada",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{bffUrl}}/api/bff/compras",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const l = pm.response.json();",
+                  "const c1 = l.find(c => c.compraId === pm.collectionVariables.get(\"compra1\"));",
+                  "const c2 = l.find(c => c.compraId === pm.collectionVariables.get(\"compra2\"));",
+                  "pm.test(\"Compra de 2 entradas CONFIRMADA con 2 tickets\", () => { pm.expect(c1.estado).to.eql(\"CONFIRMADA\"); pm.expect(c1.ticketIds.length).to.eql(2); });",
+                  "pm.test(\"Compra de 4 entradas RECHAZADA con motivo\", () => { pm.expect(c2.estado).to.eql(\"RECHAZADA\"); pm.expect(c2.motivo).to.be.a(\"string\"); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T13 · Descargar entradas (ZIP desde S3)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{bffUrl}}/api/bff/compras/{{compra1}}/entradas",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Es un ZIP\", () => pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"zip\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T14 · Compra rechazada no tiene entradas → 409",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{bffUrl}}/api/bff/compras/{{compra2}}/entradas",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 409\", () => pm.response.to.have.status(409));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T15 · Cupos después de procesar",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{bffUrl}}/api/bff/eventos",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ev = pm.response.json().find(e => e.id === pm.collectionVariables.get(\"tiendaEventoId\"));",
+                  "pm.test(\"Quedan 3 entradas (la compra rechazada se revirtió)\", () => pm.expect(ev.disponibles).to.eql(3));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T16 · Cola de errores (ADMIN)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{bffUrl}}/api/bff/colas",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"compras.errores tiene mensajes\", () => pm.expect(pm.response.json().conError).to.be.at.least(1));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "T17 · Usuario CLIENTE no puede procesar la cola → 403 (manual)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{bffUrl}}/api/bff/compras/procesar",
+            "description": "Ejecutar a mano: en Authorization pulsa Get New Access Token e inicia sesión con un usuario SIN cargo ADMIN. El API Gateway deja pasar (tiene el permiso Compras.Crear) y Spring Security del BFF responde 403 por el rol.",
+            "auth": {
+              "type": "oauth2",
+              "oauth2": [
+                {
+                  "key": "grant_type",
+                  "value": "authorization_code_with_pkce",
+                  "type": "string"
+                },
+                {
+                  "key": "authUrl",
+                  "value": "https://{{b2cTenantName}}.b2clogin.com/{{b2cTenantName}}.onmicrosoft.com/{{b2cPolicy}}/oauth2/v2.0/authorize",
+                  "type": "string"
+                },
+                {
+                  "key": "accessTokenUrl",
+                  "value": "https://{{b2cTenantName}}.b2clogin.com/{{b2cTenantName}}.onmicrosoft.com/{{b2cPolicy}}/oauth2/v2.0/token",
+                  "type": "string"
+                },
+                {
+                  "key": "clientId",
+                  "value": "{{spaClientId}}",
+                  "type": "string"
+                },
+                {
+                  "key": "scope",
+                  "value": "openid offline_access {{b2cApiUri}}/Eventos.Leer {{b2cApiUri}}/Compras.Crear",
+                  "type": "string"
+                },
+                {
+                  "key": "redirect_uri",
+                  "value": "https://oauth.pstmn.io/v1/callback",
+                  "type": "string"
+                },
+                {
+                  "key": "useBrowser",
+                  "value": false,
+                  "type": "boolean"
+                },
+                {
+                  "key": "challengeAlgorithm",
+                  "value": "S256",
+                  "type": "string"
+                },
+                {
+                  "key": "client_authentication",
+                  "value": "body",
+                  "type": "string"
+                },
+                {
+                  "key": "tokenName",
+                  "value": "Usuario cliente B2C",
+                  "type": "string"
+                },
+                {
+                  "key": "addTokenTo",
+                  "value": "header",
+                  "type": "string"
+                },
+                {
+                  "key": "authRequestParams",
+                  "value": [
+                    {
+                      "key": "prompt",
+                      "value": "login",
+                      "enabled": true
+                    }
+                  ],
+                  "type": "any"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 401) {",
+                  "  pm.test.skip(\"Sin token del usuario cliente: ejecútala a mano (Get New Access Token)\", () => {});",
+                  "} else {",
+                  "  pm.test(\"HTTP 403: el rol CLIENTE no puede consumir la cola\", () => pm.response.to.have.status(403));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ],
   "variable": [
@@ -1309,6 +1938,22 @@
     },
     {
       "key": "hasta",
+      "value": ""
+    },
+    {
+      "key": "tiendaEventoId",
+      "value": ""
+    },
+    {
+      "key": "tiendaFecha",
+      "value": ""
+    },
+    {
+      "key": "compra1",
+      "value": ""
+    },
+    {
+      "key": "compra2",
       "value": ""
     }
   ],

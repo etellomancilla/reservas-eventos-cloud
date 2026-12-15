@@ -21,6 +21,23 @@ public class ReservasService {
     return eventos.findById(id).orElseThrow(() -> error(404, "Evento inexistente"));
   }
 
+  public java.util.List<Api.EventoDisponible> eventosDisponibles() {
+    return eventos.findByFechaAfterOrderByFechaAsc(java.time.Instant.now()).stream()
+        .map(
+            e ->
+                new Api.EventoDisponible(
+                    e.id,
+                    e.nombre,
+                    e.fecha,
+                    e.precio,
+                    e.capacidad,
+                    Math.max(
+                        0,
+                        e.capacidad
+                            - reservas.countByEventoIdAndEstadoNot(e.id, Reserva.Estado.CANCELADA))))
+        .toList();
+  }
+
   public Reserva reserva(UUID id) {
     return reservas.findById(id).orElseThrow(() -> error(404, "Reserva inexistente"));
   }

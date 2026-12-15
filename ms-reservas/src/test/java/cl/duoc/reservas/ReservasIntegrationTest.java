@@ -191,4 +191,20 @@ class ReservasIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.pendientes").value(1));
   }
+
+  @Test
+  void listsFutureEventsWithAvailableSeats() throws Exception {
+    var e = event(3);
+    service.reservar(new Api.NuevaReserva(e.id, "usuarioX", Reserva.Estado.PAGADA));
+    var cancelada = service.reservar(new Api.NuevaReserva(e.id, "usuarioY", Reserva.Estado.PAGADA));
+    service.estado(cancelada.id, new Api.CambioEstado(Reserva.Estado.CANCELADA));
+    var lista = service.eventosDisponibles();
+    assertThat(lista).hasSize(1);
+    assertThat(lista.get(0).disponibles()).isEqualTo(2);
+    assertThat(lista.get(0).precio()).isEqualByComparingTo("15000");
+    mvc.perform(get("/api/eventos"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].nombre").value("Conferencia"))
+        .andExpect(jsonPath("$[0].disponibles").value(2));
+  }
 }

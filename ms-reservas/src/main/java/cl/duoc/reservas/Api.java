@@ -21,6 +21,10 @@ public final class Api {
 
   public record CambioEstado(@NotNull Reserva.Estado estado) {}
 
+  /** Evento con los cupos que quedan, para mostrar los eventos disponibles. */
+  public record EventoDisponible(
+      UUID id, String nombre, Instant fecha, BigDecimal precio, int capacidad, long disponibles) {}
+
   public record Estadisticas(
       UUID eventoId,
       long reservasActivas,

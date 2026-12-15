@@ -1,0 +1,17 @@
+-- Consultas para revisar los datos (Database Actions > SQL).
+
+-- Compras de entradas, de la más reciente a la más antigua
+SELECT ID, USUARIO_NOMBRE, EVENTO_NOMBRE, CANTIDAD, PRECIO_UNITARIO, TOTAL, ESTADO, MOTIVO,
+       CREADA_EN, PROCESADA_EN
+  FROM COMPRAS
+ ORDER BY CREADA_EN DESC;
+
+-- Resumen por estado
+SELECT ESTADO, COUNT(*) AS COMPRAS, SUM(CANTIDAD) AS ENTRADAS, SUM(TOTAL) AS MONTO
+  FROM COMPRAS
+ GROUP BY ESTADO;
+
+-- Tickets consumidos desde tickets.cola1 (ms-mensajeria)
+SELECT MENSAJE_ID, OPERACION, TICKET_ID, TITULAR, ASIENTO, PRECIO, S3KEY, GUARDADO_EN
+  FROM TICKETS_COLA
+ ORDER BY GUARDADO_EN DESC;
