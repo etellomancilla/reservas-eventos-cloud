@@ -1,12 +1,13 @@
 package cl.duoc.bff;
 
 import java.math.BigDecimal;
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -39,8 +40,9 @@ public class BackendClient {
   }
 
   private static RestClient client(String url, ServiceToken token) {
-    var factory = new SimpleClientHttpRequestFactory();
-    factory.setConnectTimeout(Duration.ofSeconds(3));
+    // HttpClient del JDK: soporta PATCH (HttpURLConnection no), necesario para cancelar reservas.
+    var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+    var factory = new JdkClientHttpRequestFactory(http);
     factory.setReadTimeout(Duration.ofSeconds(20)); // ms-tickets genera y sube el PDF a S3
     return RestClient.builder()
         .baseUrl(url)
